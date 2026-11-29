@@ -81,6 +81,68 @@ type LiveRoomClient struct {
 	// true olduqda Unregister host üçün otağı DƏRHAL bağlamır (deliberate close
 	// olsa belə) — grace planlayır ki, yeni cihaz host kimi qoşulub davam etsin.
 	transferring atomic.Bool
+
+	// lastSeen — bu bağlantıdan SON dəfə nə vaxt bir şey oxundu (mesaj və ya
+	// WS pong), UnixNano. readPump yazır; canlılıq yoxlaması (liveClientAlive)
+	// oxuyur. Yarı-açıq ("zombi") bağlantını canlıdan ayırmaq üçündür.
+	lastSeen atomic.Int64
+
+	// probe — dərhal bir WS ping göndərmək istəyi (writePump icra edir; conn-a
+	// yalnız o yazır). Buferli (1): gözləyən istək varsa ikincisi atılır.
+	probe chan struct{}
+}
+
+// Canlı WS sağlamlıq parametrləri.
+//
+// ƏVVƏL: server oxuma tərəfində HEÇ BİR deadline qoymurdu. İnterneti birdən
+// kəsilən (və ya tətbiqi öldürülən) client-in bağlantısı serverdə dəqiqələrlə
+// "açıq" qalırdı (TCP özü xəbər verənə qədər). Nəticə: `liveUsers` reyestrində
+// ölü sessiya qalırdı və istifadəçi yenidən girmək istəyəndə precheck onu
+// "başqa cihazda canlıdır" sayıb 409 qaytarırdı — "3-4 dəfə cəhd etməli
+// oluruq" şikayətinin kök səbəbi.
+//
+// İNDİ: server hər livePingPeriod-da WS ping göndərir; client (iOS URLSession,
+// Android OkHttp, Flutter dart:io) avtomatik pong qaytarır. liveReadWait
+// ərzində nə pong, nə mesaj gəlməsə bağlantı ölü sayılıb bağlanır. Bu
+// QEYRİ-NORMAL qopmadır (deliberateClose=false) → host üçün yenə grace işləyir.
+const (
+	livePingPeriod = 20 * time.Second
+	liveReadWait   = 65 * time.Second // 3 buraxılmış ping + ehtiyat
+	liveWriteWait  = 10 * time.Second
+	liveProbeWait  = 1500 * time.Millisecond
+)
+
+// touch — bağlantıdan nəsə oxundu: lastSeen-i yenilə.
+func (c *LiveRoomClient) touch() {
+	c.lastSeen.Store(time.Now().UnixNano())
+}
+
+// liveClientAlive — qeydiyyatdakı sessiya HƏQİQƏTƏN canlıdırmı? Dərhal bir WS
+// ping göndərir və liveProbeWait ərzində cavab (pong / istənilən mesaj)
+// gözləyir. Canlı client RTT qədər vaxtda cavab verir; zombi heç vaxt vermir.
+func (h *LiveHub) liveClientAlive(c *LiveRoomClient) bool {
+	if c == nil {
+		return false
+	}
+	before := c.lastSeen.Load()
+	if c.probe != nil {
+		select {
+		case c.probe <- struct{}{}:
+		default:
+		}
+	}
+	deadline := time.Now().Add(liveProbeWait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-c.done:
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+		if c.lastSeen.Load() != before {
+			return true
+		}
+	}
+	return false
 }
 
 // closeSend — client-i təhlükəsiz (idempotent) bağlayır: `Send`-i DEYİL,

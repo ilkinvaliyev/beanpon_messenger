@@ -127,8 +127,10 @@ func (h *LiveHub) HandleWebSocket(c *gin.Context) {
 		Send:       make(chan []byte, 256),
 		// `done` bağlanma siqnalıdır (`Send` heç vaxt bağlanmır) — bax
 		// LiveRoomClient.closeSend.
-		done: make(chan struct{}),
+		done:  make(chan struct{}),
+		probe: make(chan struct{}, 1),
 	}
+	client.touch()
 
 	client.Hub.Register <- client
 
@@ -165,8 +167,21 @@ func (c *LiveRoomClient) readPump() {
 		}
 	}()
 
+	// Oxuma deadline-ı: hər pong və hər mesaj onu uzadır. liveReadWait ərzində
+	// heç nə gəlməsə ReadMessage timeout xətası verir → bağlantı (zombi)
+	// bağlanır. Bu CloseError DEYİL → deliberateClose=false → host üçün grace.
+	_ = c.Conn.SetReadDeadline(time.Now().Add(liveReadWait))
+	c.Conn.SetPongHandler(func(string) error {
+		c.touch()
+		return c.Conn.SetReadDeadline(time.Now().Add(liveReadWait))
+	})
+
 	for {
 		_, message, err := c.Conn.ReadMessage()
+		if err == nil {
+			c.touch()
+			_ = c.Conn.SetReadDeadline(time.Now().Add(liveReadWait))
+		}
 		if err != nil {
 			// Təmiz close (1000 normal / 1001 goingAway) = QƏSDƏN çıxış → host
 			// üçün otaq dərhal bağlanır. Qeyri-normal qopma (1006 / şəbəkə xətası
@@ -200,7 +215,7 @@ func (c *LiveRoomClient) readPump() {
 }
 
 func (c *LiveRoomClient) writePump() {
-	ticker := time.NewTicker(54 * time.Second)
+	ticker := time.NewTicker(livePingPeriod)
 	defer func() {
 		ticker.Stop()
 		err := c.Conn.Close()
@@ -213,10 +228,21 @@ func (c *LiveRoomClient) writePump() {
 		select {
 		// `Send` bağlanmadığı üçün kapanış siqnalı buradan gəlir.
 		case <-c.done:
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(liveWriteWait))
 			_ = c.Conn.WriteMessage(websocket.CloseMessage, []byte{})
 			return
 
+		// Canlılıq yoxlaması (liveClientAlive) dərhal ping istəyir.
+		case <-c.probe:
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(liveWriteWait))
+			if err := c.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+
 		case message, ok := <-c.Send:
+			// Yazma deadline-ı: ölü bağlantıda kernel buferi dolanda yazı
+			// SONSUZ bloklanmasın (writePump goroutine-i ilişib qalırdı).
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(liveWriteWait))
 			if !ok {
 				err := c.Conn.WriteMessage(websocket.CloseMessage, []byte{})
 				if err != nil {
@@ -242,6 +268,7 @@ func (c *LiveRoomClient) writePump() {
 			}
 
 		case <-ticker.C:
+			_ = c.Conn.SetWriteDeadline(time.Now().Add(liveWriteWait))
 			if err := c.Conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}

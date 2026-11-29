@@ -292,6 +292,9 @@ func main() {
 	messageHandler := handlers.NewMessageHandler(encryptionService, wsHub)
 	// HTTP axını üçün moderasiya queue-sunu handler-a bağla.
 	messageHandler.SetModerationQueue(moderationQueue)
+	// Scheduled DMs ("Mesajı planla", Premium): API + the sender loop (every 15 s).
+	scheduledHandler := handlers.NewScheduledMessageHandler(messageHandler)
+	scheduledHandler.Start(context.Background())
 	conversationHandler := handlers.NewConversationHandler(wsHub, encryptionService)
 	groupHandler := handlers.NewGroupHandler(wsHub, encryptionService)
 	groupMsgHandler := handlers.NewGroupMessageHandler(encryptionService, wsHub)
@@ -408,6 +411,13 @@ func main() {
 		// (yeni mesaj / edit / read-delivered / silinmə). Yalnız yeni client-lər
 		// çağırır; köhnə client-lərə təsiri yoxdur (tam additiv).
 		api.GET("/messages/sync", messageHandler.SyncMessages)
+
+		// Scheduled DMs — handlers/scheduled_message_handler.go.
+		api.GET("/messages/scheduled", scheduledHandler.List)
+		api.POST("/messages/scheduled", scheduledHandler.Create)
+		api.PUT("/messages/scheduled/:id", scheduledHandler.Update)
+		api.DELETE("/messages/scheduled/:id", scheduledHandler.Delete)
+		api.POST("/messages/scheduled/:id/send-now", scheduledHandler.SendNow)
 
 		api.DELETE("/conversations/:other_user_id/clear", messageHandler.ClearConversation)
 		api.DELETE("/conversations/clear-all", messageHandler.ClearAllMyMessages)

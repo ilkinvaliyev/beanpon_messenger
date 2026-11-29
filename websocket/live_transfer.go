@@ -61,12 +61,22 @@ func (h *LiveHub) snapshotActiveLive(userID uint) (*LiveRoomClient, *activeLiveI
 // LivePrecheck — user roomID-ə qoşulmağa çalışır. Cari canlı sessiyasına görə
 // nəticə: "allow" | "transfer" | "blocked".
 func (h *LiveHub) LivePrecheck(userID, roomID uint, deviceID string) (string, *activeLiveInfo) {
-	_, active := h.snapshotActiveLive(userID)
+	cur, active := h.snapshotActiveLive(userID)
 	if active == nil {
 		return "allow", nil
 	}
 	// Eyni cihaz yenidən qoşulur (app restart / reconnect) → sərbəst burax.
 	if deviceID != "" && active.DeviceID != "" && deviceID == active.DeviceID {
+		return "allow", active
+	}
+	// Fərqli (və ya naməlum — köhnə app device_id göndərmir) cihaz: reyestrdəki
+	// sessiya HƏQİQƏTƏN canlıdırmı? İnterneti kəsilmiş / öldürülmüş tətbiqin
+	// yarı-açıq bağlantısı hələ reyestrdə ola bilər; onu "başqa cihazda
+	// canlıdır" saymaq istifadəçini öz yayınına geri buraxmırdı (409). Ölü
+	// sessiya maneə deyil — sərbəst burax. (Bağlantını burada BAĞLAMIRIQ: yeni
+	// Register onu əvəz edəcək, oxuma deadline-ı isə özü təmizləyəcək; səhv
+	// "ölü" qərarında canlı cihazı kəsməmək üçün.)
+	if !h.liveClientAlive(cur) {
 		return "allow", active
 	}
 	// Eyni otaq, BAŞQA cihaz → köçürmə.
