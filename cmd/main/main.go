@@ -4,6 +4,7 @@ import (
 	"beanpon_messenger/cache"
 	"beanpon_messenger/config"
 	"beanpon_messenger/database"
+	"beanpon_messenger/gamealert"
 	"beanpon_messenger/gamechat"
 	"beanpon_messenger/handlers"
 	"beanpon_messenger/middleware"
@@ -287,6 +288,16 @@ func main() {
 		LiveKitSecret: cfg.LiveKitAPISecret,
 	})
 	gameChat.Start(context.Background())
+
+	// 6. "Oyunçu axtarılır" bildirişləri — REST /api/v1/game-alerts/*, piokio_game
+	// siqnalı POST /internal/game-alerts/seek (öz imzası ilə). Müqavilə:
+	// docs/GAME_ALERTS.md.
+	gameAlerts := gamealert.New(database.DB, gamealert.Config{
+		Secret:     cfg.JWTSecret,
+		CloudToken: cfg.CloudToken,
+		BackendURL: cfg.BackendUrl,
+	})
+	gameAlerts.Start(context.Background())
 
 	// Handler'ları oluştur
 	messageHandler := handlers.NewMessageHandler(encryptionService, wsHub)
@@ -669,6 +680,9 @@ func main() {
 
 	// Watch party REST (JWT group) + Filament hooks (internal group).
 	watchModule.RegisterRoutes(api, internal)
+
+	// Game alerts REST (JWT group) + piokio_game's signed signal (bare router).
+	gameAlerts.RegisterRoutes(api, router)
 
 	// Public routes
 	router.GET("/ping", func(c *gin.Context) {
